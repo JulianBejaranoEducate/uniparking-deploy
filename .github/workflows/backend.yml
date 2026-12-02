@@ -1,135 +1,206 @@
-# Backend de Uni-parking: construir la imagen, publicarla en Docker Hub y desplegarla.
-#
-# El código NO está en este repositorio: el workflow lo descarga de Backend_Uni-Parking
-# (rama backend-julian) y lo construye con backend/Dockerfile de aquí (ADR-027).
-#
-# Se ejecuta:
-#   - al hacer push a main que cambie backend/ o este archivo;
-#   - a mano, desde Actions → "Backend" → "Run workflow" (p. ej. después de subir
-#     cambios a backend-julian, porque ese push no dispara nada aquí; PEN-036).
-#
-# Necesita, en Settings → Secrets and variables → Actions:
-#   - secrets DOCKER_USERNAME y DOCKER_TOKEN (token de Docker Hub);
-#   - variable DEPLOY_DIR: carpeta de este repositorio en el PC del runner (donde está el .env).
-
+# Define el nombre del workflow.
 name: Backend
 
+# Indica qué eventos ejecutan el workflow.
 on:
+  # Ejecuta el workflow al enviar cambios al repositorio.
   push:
+    # Solo se activa para cambios en la rama principal.
     branches: [main]
+    # Solo ejecuta si cambian estos archivos o carpetas.
     paths:
+      # Ejecuta si cambia el código del backend.
       - "backend/**"
+      # Ejecuta si cambia la configuración de este workflow.
       - ".github/workflows/backend.yml"
+  # Permite iniciar el workflow manualmente.
   workflow_dispatch:
+    # Define opciones disponibles al ejecutarlo manualmente.
     inputs:
+      # Permite elegir qué rama del backend se construirá.
       ref:
+        # Explica el propósito del parámetro.
         description: "Rama del repositorio Backend_Uni-Parking que se construye"
+        # Hace obligatorio indicar o aceptar este valor.
         required: true
+        # Rama usada cuando no se selecciona otra.
         default: "backend-julian"
 
-# Si se lanzan dos a la vez, el segundo espera: nunca dos despliegues del backend en paralelo.
+# Controla cómo se manejan ejecuciones simultáneas.
 concurrency:
+  # Usa un único grupo para este workflow.
   group: backend
+  # No cancela una ejecución anterior que siga activa.
   cancel-in-progress: false
 
+# Define variables disponibles en todos los trabajos.
 env:
+  # Repositorio donde está el código fuente del backend.
   SOURCE_REPO: Camilo-Sanchez144/Backend_Uni-Parking
-  # En un push no hay inputs: se usa backend-julian.
+  # Rama seleccionada manualmente o la rama predeterminada.
   SOURCE_REF: ${{ inputs.ref || 'backend-julian' }}
+  # Nombre base de la imagen Docker publicada.
   IMAGE_NAME: uniparking-backend
 
+# Agrupa las tareas que ejecutará el workflow.
 jobs:
+  # Trabajo encargado de construir y publicar el backend.
   build-backend:
+    # Nombre visible del trabajo.
     name: Construir y publicar la imagen
+    # Ejecuta el trabajo en GitHub con Ubuntu.
     runs-on: ubuntu-latest
+    # Lista los pasos secuenciales del trabajo.
     steps:
+      # Descarga el repositorio de despliegue.
       - name: Descargar uniparking-deploy (trae el Dockerfile)
+        # Usa la acción oficial para descargar el repositorio.
         uses: actions/checkout@v4
 
+      # Descarga el código fuente del backend.
       - name: Descargar el código del backend
+        # Usa otra copia del repositorio como fuente.
         uses: actions/checkout@v4
+        # Configura qué repositorio y carpeta descargar.
         with:
+          # Nombre del repositorio del backend.
           repository: ${{ env.SOURCE_REPO }}
+          # Rama o referencia que se construirá.
           ref: ${{ env.SOURCE_REF }}
+          # Guarda el código dentro de la carpeta source.
           path: source
 
+      # Obtiene una etiqueta corta basada en el commit.
       - name: Calcular la etiqueta (commit del backend)
+        # Permite usar el resultado en pasos posteriores.
         id: meta
+        # Guarda el identificador corto en la salida del paso.
         run: echo "sha=$(git -C source rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
-      # La compilación de TypeScript ocurre dentro del Dockerfile (etapa build):
-      # si el código no compila, este paso falla y no se publica nada.
+      # Crea la imagen Docker del backend.
       - name: Construir la imagen
+        # Ejecuta varios comandos Docker en una sola tarea.
         run: |
+          # Construye la imagen usando el Dockerfile de despliegue.
           docker build \
             --file backend/Dockerfile \
             --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:latest" \
             --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:${{ steps.meta.outputs.sha }}" \
             source/backend
 
+      # Autentica Docker Hub antes de publicar.
       - name: Iniciar sesión en Docker Hub
+        # Usa la acción oficial de inicio de sesión.
         uses: docker/login-action@v3
+        # Proporciona las credenciales almacenadas.
         with:
+          # Usuario de Docker Hub.
           username: ${{ secrets.DOCKER_USERNAME }}
+          # Token secreto de acceso a Docker Hub.
           password: ${{ secrets.DOCKER_TOKEN }}
 
+      # Envía las imágenes construidas a Docker Hub.
       - name: Publicar la imagen (latest y commit)
+        # Publica todas las etiquetas creadas para esta imagen.
         run: docker push --all-tags "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}"
 
+      # Agrega información visible del despliegue.
       - name: Resumen
+        # Escribe un resumen en la ejecución de GitHub Actions.
         run: |
+          # Muestra la rama, el commit y las etiquetas publicadas.
           echo "Backend \`${SOURCE_REF}\` @ \`${{ steps.meta.outputs.sha }}\` publicado como \`${IMAGE_NAME}:latest\` y \`${IMAGE_NAME}:${{ steps.meta.outputs.sha }}\`." >> "$GITHUB_STEP_SUMMARY"
 
+  # Trabajo encargado de desplegar el backend en el servidor local.
   deploy-backend:
+    # Nombre visible del trabajo de despliegue.
     name: Desplegar en el PC (runner)
+    # Espera a que termine correctamente la construcción.
     needs: build-backend
+    # Ejecuta en el runner propio del equipo.
     runs-on: self-hosted
+    # Configura PowerShell como consola predeterminada.
     defaults:
       run:
-        # Windows PowerShell 5.1: el PowerShell 7 de la Microsoft Store no corre desde el servicio del runner.
+        # Usa PowerShell para todos los comandos.
         shell: powershell
+    # Variables disponibles durante el despliegue.
     env:
+      # Ruta local donde están Compose y las variables.
       DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+    # Lista los pasos del despliegue.
     steps:
-      # Sin checkout: se trabaja sobre la carpeta local del repositorio, que tiene el .env.
-      # Ojo: en PowerShell un comando externo que falla (docker) no detiene el script;
-      # por eso se revisa $LASTEXITCODE después de cada uno.
+
+      # Comprueba que existan los archivos necesarios.
       - name: Revisar la carpeta de despliegue
+        # Ejecuta validaciones locales con PowerShell.
         run: |
+          # Detiene el workflow si no se configuró DEPLOY_DIR.
           if (-not $env:DEPLOY_DIR) { Write-Error "Falta la variable DEPLOY_DIR en GitHub (Settings > Secrets and variables > Actions > Variables)."; exit 1 }
+          # Verifica que docker-compose.yml exista.
           if (-not (Test-Path (Join-Path $env:DEPLOY_DIR 'docker-compose.yml'))) { Write-Error "No hay docker-compose.yml en $env:DEPLOY_DIR"; exit 1 }
+          # Verifica que el archivo de variables exista.
           if (-not (Test-Path (Join-Path $env:DEPLOY_DIR '.env'))) { Write-Error "No hay .env en $env:DEPLOY_DIR (cópialo de .env.example)"; exit 1 }
 
+      # Descarga la imagen nueva y reinicia el servicio.
       - name: Descargar la imagen nueva y recrear el backend
+        # Ejecuta los comandos dentro de la carpeta de despliegue.
         working-directory: ${{ vars.DEPLOY_DIR }}
+        # Actualiza y levanta el backend con Docker Compose.
         run: |
+          # Descarga la versión más reciente configurada.
           docker compose pull backend
+          # Detiene el despliegue si falla la descarga.
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Espera hasta que el healthcheck confirme que el backend está listo.
           # --wait: espera a que el HEALTHCHECK de la imagen diga "healthy" (o falla).
+          # PostgreSQL se inicia primero por la dependencia configurada.
           # Si postgres no está corriendo, Compose lo levanta primero (depends_on).
+          # Recrea el contenedor backend y espera su estado saludable.
           docker compose up -d --wait --wait-timeout 180 backend
+          # Si falla, muestra los últimos registros y termina.
           if ($LASTEXITCODE -ne 0) {
+            # Muestra hasta ochenta líneas de registros del backend.
             docker compose logs --tail 80 backend
+            # Marca el paso como fallido.
             exit 1
           }
 
+      # Comprueba que el proxy responda el endpoint de salud.
       - name: Comprobar /health a través del proxy
+        # Ejecuta los comandos dentro de la carpeta de despliegue.
         working-directory: ${{ vars.DEPLOY_DIR }}
+        # Inicia el proxy y verifica el endpoint HTTP.
         run: |
+          # Levanta el servicio health-proxy.
           docker compose up -d health-proxy
+          # Detiene la comprobación si falla el inicio.
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Lee el puerto publicado desde .env; usa 8462 si no existe.
           # Se comprueba desde el equipo, así que se usa el puerto publicado (del .env o el valor por defecto).
+          # Busca HEALTH_PROXY_PORT dentro del archivo .env.
           $match = Select-String -Path .env -Pattern '^\s*HEALTH_PROXY_PORT\s*=\s*(\d+)' | Select-Object -First 1
+          # Usa el puerto encontrado o el valor predeterminado.
           $port = if ($match) { $match.Matches[0].Groups[1].Value } else { '8462' }
+          # Construye la URL completa del endpoint de salud.
           $url = "http://localhost:$port/health"
+          # Intenta diez veces comprobar el endpoint.
           for ($i = 1; $i -le 10; $i++) {
+            # Intenta realizar la solicitud HTTP.
             try {
+              # Solicita el endpoint con un tiempo límite de cinco segundos.
               $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 5
+              # Termina correctamente si recibe código HTTP 200.
               if ($response.StatusCode -eq 200) { Write-Output "OK: $url respondio '$($response.Content)'"; exit 0 }
+              # Continúa si la solicitud falla.
             } catch {
+              # Muestra el número de intento y el error.
               Write-Output "Intento $i de 10: $($_.Exception.Message)"
             }
+            # Espera tres segundos antes del siguiente intento.
             Start-Sleep -Seconds 3
           }
+          # Informa que el proxy nunca respondió correctamente.
           Write-Error "$url no respondio 200"
+          # Marca el trabajo como fallido.
           exit 1

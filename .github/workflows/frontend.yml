@@ -1,137 +1,213 @@
-# Frontend de Uni-parking: pruebas, imagen, Docker Hub y despliegue.
-#
-# El código NO está en este repositorio: el workflow lo descarga de frontend-parking
-# (rama frontend-julian) y lo construye con frontend/Dockerfile de aquí (ADR-027).
-#
-# Se ejecuta:
-#   - al hacer push a main que cambie frontend/ o este archivo;
-#   - a mano, desde Actions → "Frontend" → "Run workflow" (p. ej. después de subir
-#     cambios a frontend-julian, porque ese push no dispara nada aquí; PEN-036).
-#
-# Necesita, en Settings → Secrets and variables → Actions:
-#   - secrets DOCKER_USERNAME y DOCKER_TOKEN (token de Docker Hub);
-#   - variable DEPLOY_DIR: carpeta de este repositorio en el PC del runner (donde está el .env).
-
+# Asigna el nombre mostrado al workflow.
 name: Frontend
 
+# Define cuándo se ejecutará este workflow.
 on:
+  # Se activa al subir cambios al repositorio.
   push:
+    # Solo para cambios realizados en la rama principal.
     branches: [main]
+    # Limita la ejecución a archivos relacionados con el frontend.
     paths:
+      # Ejecuta al modificar el código del frontend.
       - "frontend/**"
+      # Ejecuta al modificar este workflow.
       - ".github/workflows/frontend.yml"
+  # Permite iniciar el workflow manualmente.
   workflow_dispatch:
+    # Declara las opciones manuales disponibles.
     inputs:
+      # Permite seleccionar la rama del frontend.
       ref:
+        # Explica qué código se construirá.
         description: "Rama del repositorio frontend-parking que se construye"
+        # Obliga a proporcionar o aceptar el valor.
         required: true
+        # Define la rama usada por defecto.
         default: "frontend-julian"
 
+# Controla las ejecuciones simultáneas.
 concurrency:
+  # Agrupa todas las ejecuciones del frontend.
   group: frontend
+  # No cancela una ejecución anterior.
   cancel-in-progress: false
 
+# Variables globales disponibles para todos los trabajos.
 env:
+  # Repositorio que contiene el código fuente.
   SOURCE_REPO: JulianBejaranoEducate/frontend-parking
+  # Rama seleccionada manualmente o usada por defecto.
   SOURCE_REF: ${{ inputs.ref || 'frontend-julian' }}
+  # Nombre base de la imagen Docker.
   IMAGE_NAME: uniparking-frontend
-  # Carpeta del proyecto Angular dentro de frontend-parking.
+  # Carpeta donde se encuentra la aplicación Angular.
   APP_DIR: source/angular/parking
 
+# Agrupa los trabajos del workflow.
 jobs:
+  # Construye, prueba y publica la imagen del frontend.
   build-frontend:
+    # Nombre visible del trabajo.
     name: Probar, construir y publicar la imagen
+    # Usa una máquina Ubuntu creada por GitHub.
     runs-on: ubuntu-latest
+    # Lista las acciones ejecutadas en orden.
     steps:
+      # Descarga este repositorio, incluidos Dockerfile y Nginx.
       - name: Descargar uniparking-deploy (trae el Dockerfile y la configuración de Nginx)
+        # Usa la acción oficial de checkout.
         uses: actions/checkout@v4
 
+      # Descarga el código fuente del frontend.
       - name: Descargar el código del frontend
+        # Usa otra acción checkout para otro repositorio.
         uses: actions/checkout@v4
+        # Define el repositorio, rama y carpeta destino.
         with:
+          # Repositorio fuente del frontend.
           repository: ${{ env.SOURCE_REPO }}
+          # Rama seleccionada para construir.
           ref: ${{ env.SOURCE_REF }}
+          # Carpeta donde se guarda el código.
           path: source
 
+      # Obtiene una etiqueta corta del commit frontend.
       - name: Calcular la etiqueta (commit del frontend)
+        # Permite reutilizar el resultado en pasos posteriores.
         id: meta
+        # Guarda los siete primeros caracteres del commit.
         run: echo "sha=$(git -C source rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
-      # Etapa "test" del Dockerfile: npm ci + Vitest. Si una prueba falla, aquí se detiene.
+      # Ejecuta las pruebas automatizadas dentro de Docker.
       - name: Pruebas (Vitest dentro de Docker)
+        # Construye solamente la etapa de pruebas del Dockerfile.
         run: docker build --file frontend/Dockerfile --target test "$APP_DIR"
 
-      # Reutiliza de la caché la capa de npm ci del paso anterior: no descarga dos veces.
+      # Crea la imagen final con Angular y Nginx.
       - name: Construir la imagen (Angular + Nginx)
+        # Ejecuta Docker con varias opciones.
         run: |
+          # Construye usando el Dockerfile y contexto Angular.
           docker build \
+            # Indica qué Dockerfile utilizar.
             --file frontend/Dockerfile \
+            # Añade la configuración de Nginx como contexto.
             --build-context nginx-config=frontend/nginx \
+            # Etiqueta la imagen como última versión.
             --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:latest" \
+            # Etiqueta la imagen con el commit construido.
             --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:${{ steps.meta.outputs.sha }}" \
+            # Usa la aplicación Angular como contexto.
             "$APP_DIR"
 
-      # Valida la plantilla de Nginx tal como quedará en el contenedor: primero la convierte
-      # (como al arrancar) y luego `nginx -t` revisa la sintaxis. No necesita --add-host:
-      # como el backend va en una variable, Nginx no lo busca hasta la primera petición.
+      # Revisa que la configuración final de Nginx sea válida.
       - name: Validar la configuración de Nginx
+        # Ejecuta el contenedor temporalmente para hacer la prueba.
         run: |
+          # Genera variables de entorno y valida la configuración.
           docker run --rm "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:latest" \
             sh -c '/docker-entrypoint.d/20-envsubst-on-templates.sh && nginx -t'
 
+      # Inicia sesión en Docker Hub.
       - name: Iniciar sesión en Docker Hub
+        # Usa la acción oficial para autenticarse.
         uses: docker/login-action@v3
+        # Recibe las credenciales almacenadas en GitHub.
         with:
+          # Usuario de Docker Hub.
           username: ${{ secrets.DOCKER_USERNAME }}
+          # Token secreto de acceso.
           password: ${{ secrets.DOCKER_TOKEN }}
 
+      # Envía todas las etiquetas de la imagen a Docker Hub.
       - name: Publicar la imagen (latest y commit)
+        # Publica la imagen creada.
         run: docker push --all-tags "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}"
 
+      # Escribe un resumen visible de la ejecución.
       - name: Resumen
+        # Muestra rama, commit y etiquetas publicadas.
         run: |
+          # Guarda el resumen en la página del workflow.
           echo "Frontend \`${SOURCE_REF}\` @ \`${{ steps.meta.outputs.sha }}\` publicado como \`${IMAGE_NAME}:latest\` y \`${IMAGE_NAME}:${{ steps.meta.outputs.sha }}\`." >> "$GITHUB_STEP_SUMMARY"
 
+  # Despliega la imagen en la máquina con runner propio.
   deploy-frontend:
+    # Nombre visible del trabajo de despliegue.
     name: Desplegar en el PC (runner)
+    # Solo ejecuta si el trabajo de construcción termina bien.
     needs: build-frontend
+    # Usa el runner autoalojado configurado en el PC.
     runs-on: self-hosted
+    # Configura PowerShell como shell predeterminado.
     defaults:
       run:
-        # Windows PowerShell 5.1: el PowerShell 7 de la Microsoft Store no corre desde el servicio del runner.
+        # Usa PowerShell para las instrucciones.
         shell: powershell
+    # Variables disponibles durante el despliegue.
     env:
+      # Ruta local donde está docker-compose.yml.
       DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+    # Lista los pasos del despliegue.
     steps:
+      # Comprueba los archivos necesarios antes de desplegar.
       - name: Revisar la carpeta de despliegue
+        # Ejecuta las validaciones locales.
         run: |
+          # Detiene el proceso si falta DEPLOY_DIR.
           if (-not $env:DEPLOY_DIR) { Write-Error "Falta la variable DEPLOY_DIR en GitHub (Settings > Secrets and variables > Actions > Variables)."; exit 1 }
+          # Verifica que exista docker-compose.yml.
           if (-not (Test-Path (Join-Path $env:DEPLOY_DIR 'docker-compose.yml'))) { Write-Error "No hay docker-compose.yml en $env:DEPLOY_DIR"; exit 1 }
+          # Verifica que exista el archivo de variables.
           if (-not (Test-Path (Join-Path $env:DEPLOY_DIR '.env'))) { Write-Error "No hay .env en $env:DEPLOY_DIR (cópialo de .env.example)"; exit 1 }
 
+      # Descarga la imagen nueva y reinicia solo el frontend.
       - name: Descargar la imagen nueva y recrear el frontend
+        # Ejecuta los comandos dentro de la carpeta de despliegue.
         working-directory: ${{ vars.DEPLOY_DIR }}
+        # Actualiza el contenedor del frontend.
         run: |
+          # Descarga la versión más reciente del frontend.
           docker compose pull frontend
+          # Detiene el paso si la descarga falla.
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Recrea solo el frontend y espera a que esté disponible.
           # --no-deps: solo se recrea el frontend; el backend y la base siguen como estaban.
+          # --wait espera el estado saludable y limita el tiempo a 60 segundos.
           docker compose up -d --no-deps --wait --wait-timeout 60 frontend
+          # Si falla, muestra registros y termina con error.
           if ($LASTEXITCODE -ne 0) {
+            # Muestra las últimas ochenta líneas del frontend.
             docker compose logs --tail 80 frontend
+            # Marca el despliegue como fallido.
             exit 1
           }
 
+      # Comprueba que la aplicación sea accesible por HTTP.
       - name: Comprobar que la aplicación responde
+        # Ejecuta la comprobación dentro de la carpeta de despliegue.
         working-directory: ${{ vars.DEPLOY_DIR }}
+        # Lee el puerto y solicita la página principal.
         run: |
+          # Busca el puerto publicado del frontend en el archivo .env.
           # Se comprueba desde el equipo, así que se usa el puerto publicado (del .env o el valor por defecto).
+          # Extrae el número configurado si existe.
           $match = Select-String -Path .env -Pattern '^\s*FRONTEND_PORT\s*=\s*(\d+)' | Select-Object -First 1
+          # Usa el puerto encontrado o 8461 como valor predeterminado.
           $port = if ($match) { $match.Matches[0].Groups[1].Value } else { '8461' }
+          # Construye la dirección local del frontend.
           $url = "http://localhost:$port/"
+          # Intenta consultar la página principal.
           try {
+            # Solicita la URL con un tiempo límite de diez segundos.
             $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 10
+            # Termina correctamente si recibe HTTP 200.
             if ($response.StatusCode -eq 200) { Write-Output "OK: $url responde 200"; exit 0 }
+            # Convierte errores de conexión en un mensaje claro.
           } catch {
+            # Muestra la URL y el motivo del fallo.
             Write-Error "$url no responde: $($_.Exception.Message)"
           }
+          # Marca la comprobación como fallida.
           exit 1
