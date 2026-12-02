@@ -1,0 +1,8 @@
+# Archivos del contexto (Backend_Uni-Parking/backend) que nunca entran a la imagen.
+# Docker usa este archivo porque se llama igual que el Dockerfile + ".dockerignore".
+node_modules
+dist
+.env
+.env.*
+!.env.example
+*.log

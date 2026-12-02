@@ -1,0 +1,38 @@
+# Proxy de salud de Uni-parking (ADR-027).
+#
+# Es la única puerta al backend desde fuera de Docker y solo deja pasar GET /health.
+# La imagen oficial de Nginx reemplaza ${NGINX_PORT}, ${BACKEND_HOST} y ${BACKEND_PORT} al arrancar;
+# las variables propias de Nginx ($host, $backend_upstream) quedan intactas porque
+# no existen como variables de entorno.
+
+server {
+    # Puerto no estándar (HEALTH_PROXY_PORT en .env); el compose publica el mismo número.
+    listen ${NGINX_PORT};
+    server_tokens off;   # no anunciar la versión de Nginx
+
+    # DNS interno de Docker. Con el backend en una variable, Nginx lo busca en cada
+    # petición (y guarda la respuesta 10 s) en lugar de una sola vez al arrancar:
+    #  - no se cae si el backend todavía no existe cuando arranca el proxy;
+    #  - sigue funcionando cuando un despliegue recrea el backend con otra IP.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $backend_upstream http://${BACKEND_HOST}:${BACKEND_PORT};
+
+    location = /health {
+        # Solo GET (Nginx incluye HEAD con GET). POST, PUT, DELETE... reciben 403.
+        limit_except GET {
+            deny all;
+        }
+
+        proxy_pass $backend_upstream/health;
+        proxy_set_header Host $host;
+
+        # Un chequeo de salud debe responder rápido o fallar rápido.
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 5s;
+    }
+
+    # Cualquier otra ruta: 404. Así nada más del backend queda expuesto.
+    location / {
+        return 404;
+    }
+}

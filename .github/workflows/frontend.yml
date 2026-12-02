@@ -1,0 +1,137 @@
+# Frontend de Uni-parking: pruebas, imagen, Docker Hub y despliegue.
+#
+# El código NO está en este repositorio: el workflow lo descarga de frontend-parking
+# (rama frontend-julian) y lo construye con frontend/Dockerfile de aquí (ADR-027).
+#
+# Se ejecuta:
+#   - al hacer push a main que cambie frontend/ o este archivo;
+#   - a mano, desde Actions → "Frontend" → "Run workflow" (p. ej. después de subir
+#     cambios a frontend-julian, porque ese push no dispara nada aquí; PEN-036).
+#
+# Necesita, en Settings → Secrets and variables → Actions:
+#   - secrets DOCKER_USERNAME y DOCKER_TOKEN (token de Docker Hub);
+#   - variable DEPLOY_DIR: carpeta de este repositorio en el PC del runner (donde está el .env).
+
+name: Frontend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend.yml"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Rama del repositorio frontend-parking que se construye"
+        required: true
+        default: "frontend-julian"
+
+concurrency:
+  group: frontend
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: JulianBejaranoEducate/frontend-parking
+  SOURCE_REF: ${{ inputs.ref || 'frontend-julian' }}
+  IMAGE_NAME: uniparking-frontend
+  # Carpeta del proyecto Angular dentro de frontend-parking.
+  APP_DIR: source/angular/parking
+
+jobs:
+  build-frontend:
+    name: Probar, construir y publicar la imagen
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar uniparking-deploy (trae el Dockerfile y la configuración de Nginx)
+        uses: actions/checkout@v4
+
+      - name: Descargar el código del frontend
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ env.SOURCE_REF }}
+          path: source
+
+      - name: Calcular la etiqueta (commit del frontend)
+        id: meta
+        run: echo "sha=$(git -C source rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      # Etapa "test" del Dockerfile: npm ci + Vitest. Si una prueba falla, aquí se detiene.
+      - name: Pruebas (Vitest dentro de Docker)
+        run: docker build --file frontend/Dockerfile --target test "$APP_DIR"
+
+      # Reutiliza de la caché la capa de npm ci del paso anterior: no descarga dos veces.
+      - name: Construir la imagen (Angular + Nginx)
+        run: |
+          docker build \
+            --file frontend/Dockerfile \
+            --build-context nginx-config=frontend/nginx \
+            --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:latest" \
+            --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:${{ steps.meta.outputs.sha }}" \
+            "$APP_DIR"
+
+      # Valida la plantilla de Nginx tal como quedará en el contenedor: primero la convierte
+      # (como al arrancar) y luego `nginx -t` revisa la sintaxis. No necesita --add-host:
+      # como el backend va en una variable, Nginx no lo busca hasta la primera petición.
+      - name: Validar la configuración de Nginx
+        run: |
+          docker run --rm "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:latest" \
+            sh -c '/docker-entrypoint.d/20-envsubst-on-templates.sh && nginx -t'
+
+      - name: Iniciar sesión en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      - name: Publicar la imagen (latest y commit)
+        run: docker push --all-tags "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}"
+
+      - name: Resumen
+        run: |
+          echo "Frontend \`${SOURCE_REF}\` @ \`${{ steps.meta.outputs.sha }}\` publicado como \`${IMAGE_NAME}:latest\` y \`${IMAGE_NAME}:${{ steps.meta.outputs.sha }}\`." >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-frontend:
+    name: Desplegar en el PC (runner)
+    needs: build-frontend
+    runs-on: self-hosted
+    defaults:
+      run:
+        # Windows PowerShell 5.1: el PowerShell 7 de la Microsoft Store no corre desde el servicio del runner.
+        shell: powershell
+    env:
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+    steps:
+      - name: Revisar la carpeta de despliegue
+        run: |
+          if (-not $env:DEPLOY_DIR) { Write-Error "Falta la variable DEPLOY_DIR en GitHub (Settings > Secrets and variables > Actions > Variables)."; exit 1 }
+          if (-not (Test-Path (Join-Path $env:DEPLOY_DIR 'docker-compose.yml'))) { Write-Error "No hay docker-compose.yml en $env:DEPLOY_DIR"; exit 1 }
+          if (-not (Test-Path (Join-Path $env:DEPLOY_DIR '.env'))) { Write-Error "No hay .env en $env:DEPLOY_DIR (cópialo de .env.example)"; exit 1 }
+
+      - name: Descargar la imagen nueva y recrear el frontend
+        working-directory: ${{ vars.DEPLOY_DIR }}
+        run: |
+          docker compose pull frontend
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # --no-deps: solo se recrea el frontend; el backend y la base siguen como estaban.
+          docker compose up -d --no-deps --wait --wait-timeout 60 frontend
+          if ($LASTEXITCODE -ne 0) {
+            docker compose logs --tail 80 frontend
+            exit 1
+          }
+
+      - name: Comprobar que la aplicación responde
+        working-directory: ${{ vars.DEPLOY_DIR }}
+        run: |
+          # El puerto publicado es el mismo que el interno: se lee del .env (o el valor por defecto).
+          $match = Select-String -Path .env -Pattern '^\s*FRONTEND_PORT\s*=\s*(\d+)' | Select-Object -First 1
+          $port = if ($match) { $match.Matches[0].Groups[1].Value } else { '8461' }
+          $url = "http://localhost:$port/"
+          try {
+            $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 10
+            if ($response.StatusCode -eq 200) { Write-Output "OK: $url responde 200"; exit 0 }
+          } catch {
+            Write-Error "$url no responde: $($_.Exception.Message)"
+          }
+          exit 1

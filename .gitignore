@@ -1,0 +1,7 @@
+# Variables reales del stack: contraseñas y llave de Firebase. Nunca se suben.
+.env
+.env.*
+!.env.example
+
+# Guías y notas locales
+guia-*.md

@@ -1,0 +1,8 @@
+# Archivos del contexto (frontend/angular/parking) que nunca entran a la imagen.
+# Docker usa este archivo porque se llama igual que el Dockerfile + ".dockerignore".
+node_modules
+dist
+.angular
+android
+.vscode
+*.log

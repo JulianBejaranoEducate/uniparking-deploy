@@ -1,0 +1,121 @@
+# Uni-parking · stack completo (ADR-027)
+#
+#   navegador ──► frontend :8461 ──/api/──┐
+#                                         ├─► backend :4521 ──► postgres :5643
+#   monitoreo ──► health-proxy :8462 ─────┘    (sin publicar)    (sin publicar)
+#                 (solo GET /health)
+#
+# Solo frontend y health-proxy publican un puerto. El backend y la base de datos
+# únicamente se alcanzan desde dentro de las redes de Docker.
+#
+# Ningún servicio usa su puerto estándar (3000, 5432, 80, 4200...): todos se cambian
+# en .env (DB_PORT, BACKEND_PORT, FRONTEND_PORT, HEALTH_PROXY_PORT). En frontend y
+# health-proxy el puerto publicado y el interno son el mismo número, para no confundirlos.
+#
+# Los valores salen del archivo .env de esta carpeta (copia de .env.example, nunca se sube).
+# `${VAR:?mensaje}` hace que Compose se detenga con ese mensaje si la variable falta.
+
+name: uniparking
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${DB_USERNAME:?Falta DB_USERNAME en .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD en .env}
+      POSTGRES_DB: ${DB_NAME:?Falta DB_NAME en .env}
+      # PostgreSQL escucha en este puerto en lugar del 5432 (también lo usa pg_isready).
+      PGPORT: ${DB_PORT:-5643}
+    volumes:
+      # Desde PostgreSQL 18 los datos van en /var/lib/postgresql (antes: .../data).
+      - postgres_data:/var/lib/postgresql
+    networks:
+      - backend_net
+    healthcheck:
+      # $$ evita que Compose reemplace la variable: la lee el shell del contenedor.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    # `image:` y no `build:`: el despliegue descarga la imagen que publicó el workflow.
+    image: ${DOCKER_USERNAME:-jbejarano10}/uniparking-backend:${BACKEND_TAG:-latest}
+    environment:
+      # "development" mientras no haya migraciones: así TypeORM crea las tablas (PEN-035).
+      NODE_ENV: ${NODE_ENV:-development}
+      # Puerto interno del backend (en lugar del 3000). No se publica.
+      PORT: ${BACKEND_PORT:-4521}
+      # "postgres" es el nombre del servicio: Docker lo resuelve a su IP dentro de backend_net.
+      DB_HOST: postgres
+      DB_PORT: ${DB_PORT:-5643}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+      DB_SSL: "false"
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?Falta FIREBASE_PROJECT_ID en .env}
+      FIREBASE_CLIENT_EMAIL: ${FIREBASE_CLIENT_EMAIL:?Falta FIREBASE_CLIENT_EMAIL en .env}
+      FIREBASE_PRIVATE_KEY: ${FIREBASE_PRIVATE_KEY:?Falta FIREBASE_PRIVATE_KEY en .env}
+      SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
+      SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+      SUPERADMIN_NAME: ${SUPERADMIN_NAME:-}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    # Sin `ports:` a propósito: el backend no se publica en el equipo.
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - frontend_net   # lo alcanzan el frontend y el proxy; también le da salida a internet (Firebase)
+      - backend_net    # para hablar con postgres
+    # El chequeo de salud viene en la imagen (HEALTHCHECK del Dockerfile): pide /health.
+    restart: unless-stopped
+
+  frontend:
+    image: ${DOCKER_USERNAME:-jbejarano10}/uniparking-frontend:${FRONTEND_TAG:-latest}
+    ports:
+      # "equipo:contenedor": el mismo número a los dos lados.
+      - "${FRONTEND_PORT:-8461}:${FRONTEND_PORT:-8461}"
+    environment:
+      # Puerto en el que escucha Nginx dentro del contenedor (en lugar del 80).
+      NGINX_PORT: ${FRONTEND_PORT:-8461}
+      # Los usa la plantilla de Nginx para reenviar /api/ al backend.
+      BACKEND_HOST: backend
+      BACKEND_PORT: ${BACKEND_PORT:-4521}
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - frontend_net
+    restart: unless-stopped
+
+  health-proxy:
+    # Imagen oficial: al arrancar convierte /etc/nginx/templates/*.template en la
+    # configuración real, reemplazando ${NGINX_PORT}, ${BACKEND_HOST} y ${BACKEND_PORT}.
+    image: nginx:1.29-alpine
+    ports:
+      - "${HEALTH_PROXY_PORT:-8462}:${HEALTH_PROXY_PORT:-8462}"
+    environment:
+      NGINX_PORT: ${HEALTH_PROXY_PORT:-8462}
+      BACKEND_HOST: backend
+      BACKEND_PORT: ${BACKEND_PORT:-4521}
+    volumes:
+      - ./health-proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    # Sin depends_on: si el backend está caído, el proxy debe seguir arriba para responder 502.
+    networks:
+      - frontend_net
+    restart: unless-stopped
+
+networks:
+  # Red privada de Docker: lo que no publica puertos solo se alcanza desde aquí.
+  # No es `internal: true` porque los puertos publicados dejarían de funcionar
+  # y el backend necesita internet para hablar con Firebase.
+  frontend_net:
+    driver: bridge
+  # Interna: sin salida a internet y sin acceso desde el equipo. Solo backend y postgres.
+  backend_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  postgres_data:

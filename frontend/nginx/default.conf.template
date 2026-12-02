@@ -1,0 +1,44 @@
+# Nginx del frontend de Uni-parking (ADR-027).
+#
+# 1. Sirve la aplicación Angular (archivos estáticos).
+# 2. Reenvía /api/... al backend, quitando el prefijo: /api/users → http://backend:4521/users.
+#
+# La imagen oficial de Nginx reemplaza ${NGINX_PORT}, ${BACKEND_HOST} y ${BACKEND_PORT} al arrancar;
+# las variables propias de Nginx ($uri, $host...) quedan intactas.
+
+server {
+    # Puerto no estándar (FRONTEND_PORT en .env); el compose publica el mismo número.
+    listen ${NGINX_PORT};
+    server_tokens off;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Igual que en el proxy de salud: buscar el backend en cada petición, no solo al arrancar.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $backend_upstream http://${BACKEND_HOST}:${BACKEND_PORT};
+
+    location /api/ {
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass $backend_upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # index.html y los archivos del service worker no se guardan en caché:
+    # así el navegador se entera cuando hay una versión nueva de la app.
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+    location ~ ^/(ngsw\.json|ngsw-worker\.js|safety-worker\.js|manifest\.webmanifest)$ {
+        add_header Cache-Control "no-cache";
+    }
+
+    # Rutas de Angular (/login, /super-admin/usuarios...): si no es un archivo, devuelve
+    # index.html y el router de Angular decide qué mostrar.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

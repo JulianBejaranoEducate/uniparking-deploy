@@ -1,0 +1,135 @@
+# Backend de Uni-parking: construir la imagen, publicarla en Docker Hub y desplegarla.
+#
+# El código NO está en este repositorio: el workflow lo descarga de Backend_Uni-Parking
+# (rama backend-julian) y lo construye con backend/Dockerfile de aquí (ADR-027).
+#
+# Se ejecuta:
+#   - al hacer push a main que cambie backend/ o este archivo;
+#   - a mano, desde Actions → "Backend" → "Run workflow" (p. ej. después de subir
+#     cambios a backend-julian, porque ese push no dispara nada aquí; PEN-036).
+#
+# Necesita, en Settings → Secrets and variables → Actions:
+#   - secrets DOCKER_USERNAME y DOCKER_TOKEN (token de Docker Hub);
+#   - variable DEPLOY_DIR: carpeta de este repositorio en el PC del runner (donde está el .env).
+
+name: Backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend.yml"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Rama del repositorio Backend_Uni-Parking que se construye"
+        required: true
+        default: "backend-julian"
+
+# Si se lanzan dos a la vez, el segundo espera: nunca dos despliegues del backend en paralelo.
+concurrency:
+  group: backend
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: Camilo-Sanchez144/Backend_Uni-Parking
+  # En un push no hay inputs: se usa backend-julian.
+  SOURCE_REF: ${{ inputs.ref || 'backend-julian' }}
+  IMAGE_NAME: uniparking-backend
+
+jobs:
+  build-backend:
+    name: Construir y publicar la imagen
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar uniparking-deploy (trae el Dockerfile)
+        uses: actions/checkout@v4
+
+      - name: Descargar el código del backend
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ env.SOURCE_REF }}
+          path: source
+
+      - name: Calcular la etiqueta (commit del backend)
+        id: meta
+        run: echo "sha=$(git -C source rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      # La compilación de TypeScript ocurre dentro del Dockerfile (etapa build):
+      # si el código no compila, este paso falla y no se publica nada.
+      - name: Construir la imagen
+        run: |
+          docker build \
+            --file backend/Dockerfile \
+            --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:latest" \
+            --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:${{ steps.meta.outputs.sha }}" \
+            source/backend
+
+      - name: Iniciar sesión en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      - name: Publicar la imagen (latest y commit)
+        run: docker push --all-tags "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}"
+
+      - name: Resumen
+        run: |
+          echo "Backend \`${SOURCE_REF}\` @ \`${{ steps.meta.outputs.sha }}\` publicado como \`${IMAGE_NAME}:latest\` y \`${IMAGE_NAME}:${{ steps.meta.outputs.sha }}\`." >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-backend:
+    name: Desplegar en el PC (runner)
+    needs: build-backend
+    runs-on: self-hosted
+    defaults:
+      run:
+        # Windows PowerShell 5.1: el PowerShell 7 de la Microsoft Store no corre desde el servicio del runner.
+        shell: powershell
+    env:
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+    steps:
+      # Sin checkout: se trabaja sobre la carpeta local del repositorio, que tiene el .env.
+      # Ojo: en PowerShell un comando externo que falla (docker) no detiene el script;
+      # por eso se revisa $LASTEXITCODE después de cada uno.
+      - name: Revisar la carpeta de despliegue
+        run: |
+          if (-not $env:DEPLOY_DIR) { Write-Error "Falta la variable DEPLOY_DIR en GitHub (Settings > Secrets and variables > Actions > Variables)."; exit 1 }
+          if (-not (Test-Path (Join-Path $env:DEPLOY_DIR 'docker-compose.yml'))) { Write-Error "No hay docker-compose.yml en $env:DEPLOY_DIR"; exit 1 }
+          if (-not (Test-Path (Join-Path $env:DEPLOY_DIR '.env'))) { Write-Error "No hay .env en $env:DEPLOY_DIR (cópialo de .env.example)"; exit 1 }
+
+      - name: Descargar la imagen nueva y recrear el backend
+        working-directory: ${{ vars.DEPLOY_DIR }}
+        run: |
+          docker compose pull backend
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # --wait: espera a que el HEALTHCHECK de la imagen diga "healthy" (o falla).
+          # Si postgres no está corriendo, Compose lo levanta primero (depends_on).
+          docker compose up -d --wait --wait-timeout 180 backend
+          if ($LASTEXITCODE -ne 0) {
+            docker compose logs --tail 80 backend
+            exit 1
+          }
+
+      - name: Comprobar /health a través del proxy
+        working-directory: ${{ vars.DEPLOY_DIR }}
+        run: |
+          docker compose up -d health-proxy
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # El puerto publicado es el mismo que el interno: se lee del .env (o el valor por defecto).
+          $match = Select-String -Path .env -Pattern '^\s*HEALTH_PROXY_PORT\s*=\s*(\d+)' | Select-Object -First 1
+          $port = if ($match) { $match.Matches[0].Groups[1].Value } else { '8462' }
+          $url = "http://localhost:$port/health"
+          for ($i = 1; $i -le 10; $i++) {
+            try {
+              $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 5
+              if ($response.StatusCode -eq 200) { Write-Output "OK: $url respondio '$($response.Content)'"; exit 0 }
+            } catch {
+              Write-Output "Intento $i de 10: $($_.Exception.Message)"
+            }
+            Start-Sleep -Seconds 3
+          }
+          Write-Error "$url no respondio 200"
+          exit 1
