@@ -87,19 +87,7 @@ jobs:
       # Crea la imagen final con Angular y Nginx.
       - name: Construir la imagen (Angular + Nginx)
         # Ejecuta Docker con varias opciones.
-        run: |
-          # Construye usando el Dockerfile y contexto Angular.
-          docker build \
-            # Indica qué Dockerfile utilizar.
-            --file frontend/Dockerfile \
-            # Añade la configuración de Nginx como contexto.
-            --build-context nginx-config=frontend/nginx \
-            # Etiqueta la imagen como última versión.
-            --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:latest" \
-            # Etiqueta la imagen con el commit construido.
-            --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:${{ steps.meta.outputs.sha }}" \
-            # Usa la aplicación Angular como contexto.
-            "$APP_DIR"
+        run: docker build --file frontend/Dockerfile --build-context nginx-config=frontend/nginx --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:latest" --tag "${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}:${{ steps.meta.outputs.sha }}" "$APP_DIR"
 
       # Revisa que la configuración final de Nginx sea válida.
       - name: Validar la configuración de Nginx
