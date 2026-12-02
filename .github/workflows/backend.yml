@@ -118,7 +118,7 @@ jobs:
         run: |
           docker compose up -d health-proxy
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          # El puerto publicado es el mismo que el interno: se lee del .env (o el valor por defecto).
+          # Se comprueba desde el equipo, así que se usa el puerto publicado (del .env o el valor por defecto).
           $match = Select-String -Path .env -Pattern '^\s*HEALTH_PROXY_PORT\s*=\s*(\d+)' | Select-Object -First 1
           $port = if ($match) { $match.Matches[0].Groups[1].Value } else { '8462' }
           $url = "http://localhost:$port/health"

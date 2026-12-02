@@ -1,16 +1,18 @@
 # Uni-parking · stack completo (ADR-027)
 #
-#   navegador ──► frontend :8461 ──/api/──┐
-#                                         ├─► backend :4521 ──► postgres :5643
-#   monitoreo ──► health-proxy :8462 ─────┘    (sin publicar)    (sin publicar)
-#                 (solo GET /health)
+#               equipo   contenedor
+#   navegador ──► 8461 ──► frontend :8361 ──/api/──┐
+#                                                  ├─► backend :4521 ──► postgres :5643
+#   monitoreo ──► 8462 ──► health-proxy :8362 ─────┘   (sin publicar)    (sin publicar)
+#                          (solo GET /health)
 #
 # Solo frontend y health-proxy publican un puerto. El backend y la base de datos
 # únicamente se alcanzan desde dentro de las redes de Docker.
 #
 # Ningún servicio usa su puerto estándar (3000, 5432, 80, 4200...): todos se cambian
-# en .env (DB_PORT, BACKEND_PORT, FRONTEND_PORT, HEALTH_PROXY_PORT). En frontend y
-# health-proxy el puerto publicado y el interno son el mismo número, para no confundirlos.
+# en .env. En frontend y health-proxy el puerto publicado (en el equipo) y el interno
+# (en el contenedor) son distintos, como "8081:80" en la práctica de la materia:
+#   "<publicado>:<interno>" → frontend "8461:8361" y health-proxy "8462:8362".
 #
 # Los valores salen del archivo .env de esta carpeta (copia de .env.example, nunca se sube).
 # `${VAR:?mensaje}` hace que Compose se detenga con ese mensaje si la variable falta.
@@ -74,11 +76,11 @@ services:
   frontend:
     image: ${DOCKER_USERNAME:-jbejarano10}/uniparking-frontend:${FRONTEND_TAG:-latest}
     ports:
-      # "equipo:contenedor": el mismo número a los dos lados.
-      - "${FRONTEND_PORT:-8461}:${FRONTEND_PORT:-8461}"
+      # "<puerto en el equipo>:<puerto dentro del contenedor>"
+      - "${FRONTEND_PORT:-8461}:${FRONTEND_INTERNAL_PORT:-8361}"
     environment:
       # Puerto en el que escucha Nginx dentro del contenedor (en lugar del 80).
-      NGINX_PORT: ${FRONTEND_PORT:-8461}
+      NGINX_PORT: ${FRONTEND_INTERNAL_PORT:-8361}
       # Los usa la plantilla de Nginx para reenviar /api/ al backend.
       BACKEND_HOST: backend
       BACKEND_PORT: ${BACKEND_PORT:-4521}
@@ -94,9 +96,11 @@ services:
     # configuración real, reemplazando ${NGINX_PORT}, ${BACKEND_HOST} y ${BACKEND_PORT}.
     image: nginx:1.29-alpine
     ports:
-      - "${HEALTH_PROXY_PORT:-8462}:${HEALTH_PROXY_PORT:-8462}"
+      # "<puerto en el equipo>:<puerto dentro del contenedor>"
+      - "${HEALTH_PROXY_PORT:-8462}:${HEALTH_PROXY_INTERNAL_PORT:-8362}"
     environment:
-      NGINX_PORT: ${HEALTH_PROXY_PORT:-8462}
+      # Puerto en el que escucha Nginx dentro del contenedor (en lugar del 80).
+      NGINX_PORT: ${HEALTH_PROXY_INTERNAL_PORT:-8362}
       BACKEND_HOST: backend
       BACKEND_PORT: ${BACKEND_PORT:-4521}
     volumes:

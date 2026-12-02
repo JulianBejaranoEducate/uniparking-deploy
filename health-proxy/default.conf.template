@@ -6,7 +6,8 @@
 # no existen como variables de entorno.
 
 server {
-    # Puerto no estándar (HEALTH_PROXY_PORT en .env); el compose publica el mismo número.
+    # Puerto interno no estándar (HEALTH_PROXY_INTERNAL_PORT en .env). El compose lo publica
+    # en el equipo con otro número (HEALTH_PROXY_PORT).
     listen ${NGINX_PORT};
     server_tokens off;   # no anunciar la versión de Nginx
 

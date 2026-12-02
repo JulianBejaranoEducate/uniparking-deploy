@@ -7,7 +7,8 @@
 # las variables propias de Nginx ($uri, $host...) quedan intactas.
 
 server {
-    # Puerto no estándar (FRONTEND_PORT en .env); el compose publica el mismo número.
+    # Puerto interno no estándar (FRONTEND_INTERNAL_PORT en .env). El compose lo publica
+    # en el equipo con otro número (FRONTEND_PORT).
     listen ${NGINX_PORT};
     server_tokens off;
 

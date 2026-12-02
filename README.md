@@ -23,24 +23,25 @@ uniparking-deploy/
 ## Cómo se conecta todo
 
 ```
-navegador ──► frontend      :8461 ──/api/──┐
-                                            ├──► backend :4521 ──► postgres :5643
-monitoreo ──► health-proxy  :8462 ──────────┘    (sin publicar)    (sin publicar)
-              solo GET /health; lo demás, 404
+              equipo   contenedor
+navegador ──► 8461 ──► frontend :8361 ──/api/──┐
+                                               ├──► backend :4521 ──► postgres :5643
+monitoreo ──► 8462 ──► health-proxy :8362 ─────┘    (sin publicar)    (sin publicar)
+                       solo GET /health; lo demás, 404
 
 red frontend_net: frontend, health-proxy, backend
 red backend_net (interna, sin internet): backend, postgres
 ```
 
 - **Solo dos puertos llegan al equipo:** el de la aplicación y el del proxy de salud. El backend y la base de datos no publican ninguno.
-- **Ningún puerto es el estándar** (3000, 5432, 80, 4200...). Todos se cambian en `.env`:
+- **Ningún puerto es el estándar** (3000, 5432, 80, 4200...) y **el publicado es distinto del interno**, como `8081:80` en la práctica de la materia. Todos se cambian en `.env`:
 
-  | Variable | Por defecto | Servicio | ¿Publicado? |
-  | --- | --- | --- | --- |
-  | `FRONTEND_PORT` | 8461 | Nginx del frontend | Sí (mismo número dentro y fuera) |
-  | `HEALTH_PROXY_PORT` | 8462 | Proxy de salud | Sí (mismo número dentro y fuera) |
-  | `BACKEND_PORT` | 4521 | Backend (Express) | No |
-  | `DB_PORT` | 5643 | PostgreSQL | No |
+  | Servicio | Publicado en el equipo | Interno en el contenedor |
+  | --- | --- | --- |
+  | Nginx del frontend | `FRONTEND_PORT` = 8461 | `FRONTEND_INTERNAL_PORT` = 8361 |
+  | Proxy de salud | `HEALTH_PROXY_PORT` = 8462 | `HEALTH_PROXY_INTERNAL_PORT` = 8362 |
+  | Backend (Express) | — (no se publica) | `BACKEND_PORT` = 4521 |
+  | PostgreSQL | — (no se publica) | `DB_PORT` = 5643 |
 - **`frontend_net` no es `internal: true`**: los puertos publicados dejarían de funcionar y el backend necesita internet para hablar con Firebase.
 - **Los dos Nginx buscan el backend en cada petición** (`resolver 127.0.0.11`). No se caen si el backend todavía no arrancó, y siguen funcionando cuando un despliegue lo recrea con otra IP.
 

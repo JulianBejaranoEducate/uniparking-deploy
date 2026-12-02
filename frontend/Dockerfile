@@ -39,9 +39,9 @@ RUN sed -i -E "s#apiUrl: '[^']*'#apiUrl: '${API_URL}'#" src/app/environments/env
 FROM nginx:1.29-alpine
 # Valores por defecto; el compose los repite. La imagen oficial reemplaza estas
 # variables en la plantilla al arrancar el contenedor.
-ENV NGINX_PORT=8461 BACKEND_HOST=backend BACKEND_PORT=4521
+ENV NGINX_PORT=8361 BACKEND_HOST=backend BACKEND_PORT=4521
 COPY --from=nginx-config default.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist/parking/browser /usr/share/nginx/html
-EXPOSE 8461
+EXPOSE 8361
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD wget -q -O /dev/null "http://127.0.0.1:${NGINX_PORT}/" || exit 1
